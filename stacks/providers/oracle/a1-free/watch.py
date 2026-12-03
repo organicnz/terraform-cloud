@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare Terraform network and launch one A1 instance when capacity is reported."""
+"""Watch Ashburn and provision the published free A1 plus two Micro allocations."""
 import argparse
 import concurrent.futures
 import configparser
+from datetime import datetime, timezone
 import fcntl
 import ipaddress
 import json
@@ -11,24 +12,60 @@ from pathlib import Path
 import shutil
 import subprocess
 import time
-from datetime import datetime, timezone
+
+A1 = 'VM.Standard.A1.Flex'
+MICRO = 'VM.Standard.E2.1.Micro'
 
 
 def validate_plan(document):
-    """Accept only creates at the fixed free-tier size, never updates or deletes."""
-    allowed = {'oci_core_vcn', 'oci_core_internet_gateway', 'oci_core_route_table', 'oci_core_security_list', 'oci_core_subnet', 'oci_core_instance'}
+    """Allow only explicit free-tier creates, with at most one VM per apply."""
+    network = {'oci_core_vcn', 'oci_core_internet_gateway', 'oci_core_route_table',
+               'oci_core_security_list', 'oci_core_subnet'}
+    creates = 0
     for change in document.get('resource_changes', []):
         actions = change['change']['actions']
         if change['mode'] == 'data' or actions == ['no-op']:
             continue
-        if change['type'] not in allowed or actions != ['create']:
-            raise RuntimeError('Refusing unexpected Terraform change: ' + change['address'] + ' ' + str(actions))
-        if change['type'] == 'oci_core_instance':
-            after = change['change']['after']
-            shape = after['shape_config'][0]
-            source = after['source_details'][0]
-            if after['shape'] != 'VM.Standard.A1.Flex' or shape['ocpus'] != 2 or shape['memory_in_gbs'] != 12 or int(source['boot_volume_size_in_gbs']) != 50:
-                raise RuntimeError('Instance exceeds the fixed free-tier configuration.')
+        if actions != ['create']:
+            raise RuntimeError('Refusing update/delete/replacement: ' + change['address'])
+        if change['type'] in network:
+            continue
+        if change['type'] != 'oci_core_instance':
+            raise RuntimeError('Unexpected resource: ' + change['address'])
+        creates += 1
+        after = change['change']['after']
+        source = after['source_details'][0]
+        shape = after['shape']
+        valid = False
+        if shape == A1 and change['address'] == 'oci_core_instance.site[0]':
+            config = after['shape_config'][0]
+            valid = config['ocpus'] == 2 and config['memory_in_gbs'] == 12 and int(source['boot_volume_size_in_gbs']) == 100
+        if shape == MICRO and change['address'] in ['oci_core_instance.micro[0]', 'oci_core_instance.micro[1]']:
+            valid = not after.get('shape_config') and int(source['boot_volume_size_in_gbs']) == 50
+        if not valid or int(source.get('boot_volume_vpus_per_gb', 10)) != 10:
+            raise RuntimeError('Instance is outside the fixed free-tier allocation.')
+    if creates > 1:
+        raise RuntimeError('Only one VM launch per apply is permitted.')
+
+
+def fleet_from_state(document):
+    fleet = {'a1_domain': None, 'micro_domain': None, 'micro_count': 0, 'ids': set()}
+    for resource in document.get('resources', []):
+        if resource['mode'] != 'managed' or resource['type'] != 'oci_core_instance':
+            continue
+        for instance in resource['instances']:
+            if instance.get('status') == 'tainted':
+                raise RuntimeError('Tainted instance requires manual review.')
+            attributes = instance['attributes']
+            fleet['ids'].add(attributes['id'])
+            if resource['name'] == 'site':
+                fleet['a1_domain'] = attributes['availability_domain']
+            elif resource['name'] == 'micro':
+                fleet['micro_domain'] = attributes['availability_domain']
+                fleet['micro_count'] += 1
+            else:
+                raise RuntimeError('Unexpected instance in state.')
+    return fleet
 
 
 def main():
@@ -37,25 +74,25 @@ def main():
     parser.add_argument('--runtime', required=True, type=Path)
     parser.add_argument('--ssh-public-key', required=True, type=Path)
     parser.add_argument('--ssh-cidr', required=True)
-    parser.add_argument('--duration', type=int, default=3600)
+    parser.add_argument('--duration', type=int, default=86400)
     parser.add_argument('--interval', type=int, default=60)
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
     if args.duration < 1 or args.interval < 30:
-        parser.error('Duration must be positive; interval must be at least 30 seconds.')
-    network = ipaddress.ip_network(args.ssh_cidr)
-    if network.version != 4 or network.prefixlen != 32:
-        parser.error('SSH CIDR must identify one IPv4 address (/32).')
+        parser.error('Duration must be positive and interval at least 30 seconds.')
+    cidr = ipaddress.ip_network(args.ssh_cidr)
+    if cidr.version != 4 or cidr.prefixlen != 32:
+        parser.error('SSH requires one IPv4 address (/32).')
     os.umask(0o077)
-    args.runtime = args.runtime.resolve()
-    args.runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = (args.runtime / 'watch.lock').open('w')
+    runtime = args.runtime.resolve()
+    runtime.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = (runtime / 'watch.lock').open('w')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     config = configparser.ConfigParser()
     config.read(args.config)
     c = config['DEFAULT']
     if c['region'] != 'us-ashburn-1':
-        raise RuntimeError('This stack is restricted to Ashburn.')
+        raise RuntimeError('Only Ashburn is supported by this stack.')
     env = os.environ.copy()
     env.update(OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING='True', TF_IN_AUTOMATION='1')
     for variable, key in [('tenancy_ocid', 'tenancy'), ('user_ocid', 'user'), ('fingerprint', 'fingerprint'), ('private_key_path', 'key_file')]:
@@ -65,14 +102,17 @@ def main():
     stack = Path(__file__).resolve().parent
     tf = [shutil.which('terraform'), '-chdir=' + str(stack)]
     cli = [shutil.which('oci'), '--config-file', str(args.config.resolve()), '--region', 'us-ashburn-1', '--no-retry', '--connection-timeout', '10', '--read-timeout', '20']
+    state_path = runtime / 'terraform.tfstate'
+    def fleet():
+        return fleet_from_state(json.loads(state_path.read_text()) if state_path.exists() else {})
     def stamp():
         return datetime.now(timezone.utc).isoformat()
     def status(state, **kw):
         record = dict(state=state, time=stamp(), pid=os.getpid(), **kw)
-        temporary = args.runtime / 'status.tmp'
-        temporary.write_text(json.dumps(record, indent=2) + '\n')
-        temporary.replace(args.runtime / 'status.json')
-        with (args.runtime / 'checks.jsonl').open('a') as f:
+        tmp = runtime / 'status.tmp'
+        tmp.write_text(json.dumps(record, indent=2) + '\n')
+        tmp.replace(runtime / 'status.json')
+        with (runtime / 'checks.jsonl').open('a') as f:
             f.write(json.dumps(record) + '\n')
         print(json.dumps(record), flush=True)
     def call(command, timeout=120):
@@ -85,72 +125,104 @@ def main():
         return json.loads(output)['data'] if output.strip() else []
     def terraform(*command):
         output = call(tf + list(command), 900)
-        with (args.runtime / 'terraform.log').open('a') as f:
+        with (runtime / 'terraform.log').open('a') as f:
             f.write(output)
         return output
-    def plan(ad, enabled, name):
-        destination = args.runtime / (name + '.tfplan')
-        terraform('plan', '-input=false', '-no-color', '-lock-timeout=10s', '-var=availability_domain=' + ad, '-var=instance_enabled=' + str(enabled).lower(), '-out=' + str(destination))
-        document = json.loads(call(tf + ['show', '-json', str(destination)]))
-        validate_plan(document)
-        return destination
+    def plan(current, option, name):
+        ad, shape = option if option else (domains[0], None)
+        a1_domain = current['a1_domain'] or (ad if shape == A1 else domains[0])
+        micro_domain = current['micro_domain'] or (ad if shape == MICRO else '')
+        count = current['micro_count'] + int(shape == MICRO)
+        path = runtime / (name + '.tfplan')
+        terraform('plan', '-input=false', '-no-color', '-lock-timeout=10s',
+                  '-var=availability_domain=' + a1_domain,
+                  '-var=instance_enabled=' + str(bool(current['a1_domain']) or shape == A1).lower(),
+                  '-var=micro_availability_domain=' + micro_domain,
+                  '-var=micro_count=' + str(count), '-out=' + str(path))
+        validate_plan(json.loads(call(tf + ['show', '-json', str(path)])))
+        return path
     try:
         status('PREPARING')
-        subscriptions = oci('iam', 'region-subscription', 'list', '--tenancy-id', c['tenancy'])
-        if not any(x['region-name'] == 'us-ashburn-1' and x['is-home-region'] for x in subscriptions):
+        regions = oci('iam', 'region-subscription', 'list', '--tenancy-id', c['tenancy'])
+        if not any(x['region-name'] == 'us-ashburn-1' and x['is-home-region'] for x in regions):
             raise RuntimeError('Ashburn must be the tenancy home region.')
-        for name in ['standard-a1-core-regional-count', 'standard-a1-memory-regional-count']:
-            usage = oci('limits', 'resource-availability', 'get', '--compartment-id', c['tenancy'], '--service-name', 'compute', '--limit-name', name)
-            if usage['used'] != 0:
-                raise RuntimeError('A1 usage is no longer zero; review before launching another instance.')
-        # Refuse to silently ignore child-compartment usage or pre-existing storage.
         compartments = oci('iam', 'compartment', 'list', '--compartment-id', c['tenancy'], '--compartment-id-in-subtree', 'true', '--access-level', 'ANY', '--all')
         if any(x['lifecycle-state'] == 'ACTIVE' for x in compartments):
-            raise RuntimeError('Child compartments exist; review their storage before automatic provisioning.')
+            raise RuntimeError('Review child compartments before automatic free-tier provisioning.')
         domains = [x['name'] for x in oci('iam', 'availability-domain', 'list', '--compartment-id', c['tenancy'])]
-        storage = oci('bv', 'volume', 'list', '--compartment-id', c['tenancy'], '--all')
+        current = fleet()
+        existing = oci('compute', 'instance', 'list', '--compartment-id', c['tenancy'], '--all')
+        for instance in existing:
+            if instance['shape'] in [A1, MICRO] and instance['lifecycle-state'] not in ['TERMINATED', 'TERMINATING'] and instance['id'] not in current['ids']:
+                raise RuntimeError('Unmanaged free-tier instance requires a usage review.')
+        for name, expected in [('standard-a1-core-regional-count', 2 if current['a1_domain'] else 0), ('standard-a1-memory-regional-count', 12 if current['a1_domain'] else 0)]:
+            usage = oci('limits', 'resource-availability', 'get', '--compartment-id', c['tenancy'], '--service-name', 'compute', '--limit-name', name)
+            if usage['used'] != expected:
+                raise RuntimeError('Regional A1 usage differs from Terraform-managed allocation.')
+        volumes = oci('bv', 'volume', 'list', '--compartment-id', c['tenancy'], '--all')
         for ad in domains:
-            storage += oci('bv', 'boot-volume', 'list', '--compartment-id', c['tenancy'], '--availability-domain', ad, '--all')
-        if sum(x['size-in-gbs'] for x in storage if x['lifecycle-state'] not in ['TERMINATED', 'TERMINATING']) + 50 > 200:
-            raise RuntimeError('Boot disk would exceed the 200-GB shared free storage allowance.')
-        terraform('init', '-input=false', '-no-color', '-reconfigure', '-backend-config=path=' + str(args.runtime / 'terraform.tfstate'))
+            volumes += oci('bv', 'boot-volume', 'list', '--compartment-id', c['tenancy'], '--availability-domain', ad, '--all')
+        used_gb = sum(x['size-in-gbs'] for x in volumes if x['lifecycle-state'] not in ['TERMINATED', 'TERMINATING'])
+        remaining_gb = (0 if current['a1_domain'] else 100) + (2-current['micro_count'])*50
+        if used_gb + remaining_gb > 200:
+            raise RuntimeError('Full fleet would exceed 200 GB of free storage.')
+        micro_domains = []
+        limits = oci('limits', 'value', 'list', '--compartment-id', c['tenancy'], '--service-name', 'compute', '--all')
+        for limit in limits:
+            if limit['name'] == 'vm-standard-e2-1-micro-count' and limit['value'] >= 2:
+                micro_domains.append(limit['availability-domain'])
+        terraform('init', '-input=false', '-no-color', '-reconfigure', '-backend-config=path=' + str(state_path))
         terraform('validate', '-no-color')
-        network_plan = plan(domains[0], False, 'network')
-        terraform('apply', '-input=false', '-no-color', str(network_plan))
-        plans = {ad: plan(ad, True, 'launch-' + ad.split(':')[-1]) for ad in domains}
-        status('READY', domains=domains)
-        if args.prepare_only:
-            return
+        terraform('apply', '-input=false', '-no-color', str(plan(current, None, 'network')))
         deadline = time.monotonic() + args.duration
-        shape = json.dumps([dict(instanceShape='VM.Standard.A1.Flex', instanceShapeConfig=dict(ocpus=2, memoryInGBs=12))])
-        def capacity(ad):
+        deadline_utc = datetime.fromtimestamp(time.time()+args.duration, timezone.utc).isoformat()
+        def capacity(option):
+            ad, shape = option
+            request = dict(instanceShape=shape)
+            if shape == A1:
+                request['instanceShapeConfig'] = dict(ocpus=2, memoryInGBs=12)
             try:
-                data = oci('compute', 'compute-capacity-report', 'create', '--compartment-id', c['tenancy'], '--availability-domain', ad, '--shape-availabilities', shape)
-                return dict(domain=ad, status=data['shape-availabilities'][0]['availability-status'])
+                data = oci('compute', 'compute-capacity-report', 'create', '--compartment-id', c['tenancy'], '--availability-domain', ad, '--shape-availabilities', json.dumps([request]))
+                return dict(domain=ad, shape=shape, status=data['shape-availabilities'][0]['availability-status'])
             except Exception as e:
-                return dict(domain=ad, status='ERROR', error=str(e))
+                return dict(domain=ad, shape=shape, status='ERROR', error=str(e))
         while time.monotonic() < deadline:
-            tick = time.monotonic()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-                results = list(pool.map(capacity, domains))
-            status('WATCHING', results=results, deadline_seconds_remaining=max(0, int(deadline-time.monotonic())))
-            for result in results:
-                if result['status'] != 'AVAILABLE' or time.monotonic() >= deadline:
-                    continue
-                ad = result['domain']
-                status('LAUNCHING', domain=ad)
-                try:
-                    terraform('apply', '-input=false', '-no-color', str(plans[ad]))
-                except Exception as e:
-                    # Stop on any apply failure: it may have created an instance despite
-                    # a timeout. Never race another domain and accidentally create two.
-                    status('APPLY_FAILED_REVIEW_REQUIRED', domain=ad, error=str(e))
-                    return
-                outputs = json.loads(terraform('output', '-json'))
-                status('PROVISIONED', domain=ad, outputs=outputs)
+            current = fleet()
+            if current['a1_domain'] and current['micro_count'] == 2:
+                status('COMPLETE', outputs=json.loads(terraform('output', '-json')))
                 return
-            time.sleep(max(0, min(args.interval - (time.monotonic()-tick), deadline-time.monotonic())))
-        status('EXPIRED', message='No capacity found; prepared network remains in Terraform state.')
+            options = []
+            if not current['a1_domain']:
+                options += [(ad, A1) for ad in domains]
+            if current['micro_count'] < 2:
+                options += [(ad, MICRO) for ad in ([current['micro_domain']] if current['micro_domain'] else micro_domains)]
+            plans = {option: plan(current, option, 'launch-' + option[0].split(':')[-1] + '-' + option[1].split('.')[-1]) for option in options}
+            progress = dict(a1_provisioned=bool(current['a1_domain']), micro_provisioned=current['micro_count'])
+            status('READY', progress=progress, deadline=deadline_utc)
+            if args.prepare_only:
+                return
+            launched = False
+            while time.monotonic() < deadline and not launched:
+                tick = time.monotonic()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    results = list(pool.map(capacity, options))
+                status('WATCHING', progress=progress, results=results, deadline=deadline_utc)
+                for result in results:
+                    if result['status'] != 'AVAILABLE' or time.monotonic() >= deadline:
+                        continue
+                    option = (result['domain'], result['shape'])
+                    status('LAUNCHING', domain=option[0], shape=option[1], progress=progress)
+                    try:
+                        terraform('apply', '-input=false', '-no-color', str(plans[option]))
+                    except Exception as e:
+                        status('APPLY_FAILED_REVIEW_REQUIRED', domain=option[0], shape=option[1], error=str(e))
+                        return
+                    status('PROVISIONED', domain=option[0], shape=option[1], outputs=json.loads(terraform('output', '-json')))
+                    launched = True
+                    break
+                if not launched:
+                    time.sleep(max(0, min(args.interval-(time.monotonic()-tick), deadline-time.monotonic())))
+        status('EXPIRED', outputs=json.loads(terraform('output', '-json')))
     except Exception as e:
         status('ERROR', error=str(e))
         raise

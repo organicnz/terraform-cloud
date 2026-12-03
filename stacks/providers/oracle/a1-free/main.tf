@@ -116,7 +116,7 @@ resource "oci_core_instance" "site" {
   count               = var.instance_enabled ? 1 : 0
   compartment_id      = var.tenancy_ocid
   availability_domain = var.availability_domain
-  display_name        = "oracle-a1-ashburn-a1"
+  display_name        = "oracle-free-ashburn"
   shape               = "VM.Standard.A1.Flex"
   shape_config {
     ocpus         = 2
@@ -125,7 +125,7 @@ resource "oci_core_instance" "site" {
   source_details {
     source_type             = "image"
     source_id               = data.oci_core_images.ubuntu.images[0].id
-    boot_volume_size_in_gbs = 50
+    boot_volume_size_in_gbs = 100
     boot_volume_vpus_per_gb = 10
   }
   create_vnic_details {
@@ -143,3 +143,53 @@ resource "oci_core_instance" "site" {
 }
 output "public_ip" { value = try(oci_core_instance.site[0].public_ip, null) }
 output "instance_id" { value = try(oci_core_instance.site[0].id, null) }
+
+variable "micro_count" {
+  type    = number
+  default = 0
+  validation {
+    condition     = contains([0, 1, 2], var.micro_count)
+    error_message = "At most two free AMD Micro instances are allowed."
+  }
+}
+variable "micro_availability_domain" {
+  type    = string
+  default = ""
+}
+data "oci_core_images" "amd_ubuntu" {
+  count                    = var.micro_count > 0 ? 1 : 0
+  compartment_id           = var.tenancy_ocid
+  operating_system         = "Canonical Ubuntu"
+  operating_system_version = "24.04"
+  shape                    = "VM.Standard.E2.1.Micro"
+  sort_by                  = "TIMECREATED"
+  sort_order               = "DESC"
+}
+resource "oci_core_instance" "micro" {
+  count               = var.micro_count
+  compartment_id      = var.tenancy_ocid
+  availability_domain = var.micro_availability_domain
+  display_name        = "oracle-free-micro-${count.index + 1}"
+  shape               = "VM.Standard.E2.1.Micro"
+  source_details {
+    source_type             = "image"
+    source_id               = data.oci_core_images.amd_ubuntu[0].images[0].id
+    boot_volume_size_in_gbs = 50
+    boot_volume_vpus_per_gb = 10
+  }
+  create_vnic_details {
+    subnet_id        = oci_core_subnet.site.id
+    assign_public_ip = true
+    hostname_label   = "oracle-micro-${count.index + 1}"
+  }
+  metadata      = { ssh_authorized_keys = trimspace(file(pathexpand(var.ssh_public_key_path))) }
+  freeform_tags = local.tags
+  lifecycle {
+    prevent_destroy = true
+    ignore_changes  = [source_details[0].source_id]
+  }
+  timeouts { create = "10m" }
+}
+output "micro_instances" {
+  value = [for instance in oci_core_instance.micro : { id = instance.id, public_ip = instance.public_ip }]
+}
