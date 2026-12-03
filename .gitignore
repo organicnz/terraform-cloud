@@ -44,3 +44,7 @@ logs/
 # rust
 /target/
 Cargo.lock
+
+/.local/
+
+__pycache__/
