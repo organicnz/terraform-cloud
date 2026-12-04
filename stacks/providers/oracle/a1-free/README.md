@@ -32,7 +32,8 @@ python3 watch.py \
 
 Keep the host connected and awake; on macOS prefix the command with
 `caffeinate -i`. The default duration is 24 hours, beginning after initial
-network preparation; the default polling interval is 60 seconds. The deadline
+network preparation; pass --duration 0 to remove the deadline. The default
+polling interval is 60 seconds. The deadline
 includes time spent preparing launch plans. No external notifications are sent.
 
 This stack and its state are isolated from the parent Oracle stack. Ashburn
@@ -79,3 +80,42 @@ terraform validate
 terraform fmt -check
 python3 -m unittest discover -s . -p 'test_*.py' -v
 ```
+
+## Persistent macOS service
+
+For unattended operation independent of a terminal or chat session:
+
+```sh
+python3 install-service.py \
+  --config /absolute/path/to/oci-config \
+  --runtime /absolute/path/to/private-runtime \
+  --ssh-public-key "$HOME/.ssh/id_ed25519.pub" \
+  --ssh-cidr 203.0.113.1/32
+```
+
+This installs `~/Library/LaunchAgents/local.oracle-free-capacity.plist`, starts
+it immediately, and copies the OCI config (not the API private key) to the
+private runtime. It uses no deadline and polls every minute. It starts at user
+login and restarts unexpected nonzero exits, throttled to one start per five
+minutes. Successful fleet completion and uncertain apply failures exit normally
+and are not automatically restarted. A durable `launch-pending.json` marker is
+written before each apply; if the process dies during a launch, the next startup
+stops for reconciliation. Remove the marker only after checking OCI and Terraform
+state for the outcome. Never blindly relaunch an uncertain request.
+
+Logs are bounded: checks.jsonl and terraform.log rotate at 8 MiB with one previous
+file retained. Background stdout/stderr are discarded; use status.json for state.
+The service keeps the Mac awake while running. It cannot operate while the Mac
+is shut down or offline; after reboot it resumes when the user logs in. The host
+must have adequate disk space for Terraform state and plans.
+
+Inspect or stop the service:
+
+```sh
+launchctl print "gui/$(id -u)/local.oracle-free-capacity"
+launchctl bootout "gui/$(id -u)/local.oracle-free-capacity"
+```
+
+Before changing an existing service, check that no Terraform apply is in progress.
+The installer refuses to overwrite an already loaded service. To remove automatic
+startup, unload it and remove its LaunchAgents plist; preserve the runtime state.

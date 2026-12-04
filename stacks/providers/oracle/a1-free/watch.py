@@ -78,8 +78,8 @@ def main():
     parser.add_argument('--interval', type=int, default=60)
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
-    if args.duration < 1 or args.interval < 30:
-        parser.error('Duration must be positive and interval at least 30 seconds.')
+    if args.duration < 0 or args.interval < 30:
+        parser.error('Duration must be nonnegative (0 means no deadline); interval must be at least 30 seconds.')
     cidr = ipaddress.ip_network(args.ssh_cidr)
     if cidr.version != 4 or cidr.prefixlen != 32:
         parser.error('SSH requires one IPv4 address (/32).')
@@ -107,13 +107,17 @@ def main():
         return fleet_from_state(json.loads(state_path.read_text()) if state_path.exists() else {})
     def stamp():
         return datetime.now(timezone.utc).isoformat()
+    def append_log(path, text):
+        if path.exists() and path.stat().st_size > 8 * 1024 * 1024:
+            path.replace(path.with_name(path.name + '.1'))
+        with path.open('a') as f:
+            f.write(text)
     def status(state, **kw):
         record = dict(state=state, time=stamp(), pid=os.getpid(), **kw)
         tmp = runtime / 'status.tmp'
         tmp.write_text(json.dumps(record, indent=2) + '\n')
         tmp.replace(runtime / 'status.json')
-        with (runtime / 'checks.jsonl').open('a') as f:
-            f.write(json.dumps(record) + '\n')
+        append_log(runtime / 'checks.jsonl', json.dumps(record) + '\n')
         print(json.dumps(record), flush=True)
     def call(command, timeout=120):
         p = subprocess.run(command, env=env, capture_output=True, text=True, timeout=timeout)
@@ -125,8 +129,7 @@ def main():
         return json.loads(output)['data'] if output.strip() else []
     def terraform(*command):
         output = call(tf + list(command), 900)
-        with (runtime / 'terraform.log').open('a') as f:
-            f.write(output)
+        append_log(runtime / 'terraform.log', output)
         return output
     def plan(current, option, name):
         ad, shape = option if option else (domains[0], None)
@@ -142,6 +145,9 @@ def main():
         validate_plan(json.loads(call(tf + ['show', '-json', str(path)])))
         return path
     try:
+        if (runtime / 'launch-pending.json').exists():
+            status('APPLY_FAILED_REVIEW_REQUIRED', message='An interrupted launch must be reconciled before restarting.')
+            return
         status('PREPARING')
         regions = oci('iam', 'region-subscription', 'list', '--tenancy-id', c['tenancy'])
         if not any(x['region-name'] == 'us-ashburn-1' and x['is-home-region'] for x in regions):
@@ -174,8 +180,8 @@ def main():
         terraform('init', '-input=false', '-no-color', '-reconfigure', '-backend-config=path=' + str(state_path))
         terraform('validate', '-no-color')
         terraform('apply', '-input=false', '-no-color', str(plan(current, None, 'network')))
-        deadline = time.monotonic() + args.duration
-        deadline_utc = datetime.fromtimestamp(time.time()+args.duration, timezone.utc).isoformat()
+        deadline = time.monotonic() + args.duration if args.duration else float('inf')
+        deadline_utc = datetime.fromtimestamp(time.time()+args.duration, timezone.utc).isoformat() if args.duration else None
         def capacity(option):
             ad, shape = option
             request = dict(instanceShape=shape)
@@ -212,11 +218,13 @@ def main():
                         continue
                     option = (result['domain'], result['shape'])
                     status('LAUNCHING', domain=option[0], shape=option[1], progress=progress)
+                    (runtime / 'launch-pending.json').write_text(json.dumps(dict(domain=option[0], shape=option[1], started=stamp())))
                     try:
                         terraform('apply', '-input=false', '-no-color', str(plans[option]))
                     except Exception as e:
                         status('APPLY_FAILED_REVIEW_REQUIRED', domain=option[0], shape=option[1], error=str(e))
                         return
+                    (runtime / 'launch-pending.json').unlink()
                     status('PROVISIONED', domain=option[0], shape=option[1], outputs=json.loads(terraform('output', '-json')))
                     launched = True
                     break
