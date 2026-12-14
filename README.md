@@ -155,9 +155,9 @@ Each stack is self-contained: its own `backend.tf`, `provider.tf`,
 - 📁 **Each stack keeps its own `terraform.tfstate`** until remote backends
   are migrated. State may contain live resource IDs and IPs, so it is ignored
   and never pasted into issues.
-- 💙 **Azure:** `subscription_id` defaults to the Azure for Students
-  subscription (`97e7954d-922c-49e9-b244-68753e6b316c`). Override via
-  `TF_VAR_subscription_id`.
+- 💙 **Azure:** `subscription_id` has no in-code default. Set it via
+  `TF_VAR_subscription_id` (or a gitignored `terraform.tfvars`) to the
+  subscription your free/student credits live on.
 - 🛡️ **The runner VM has no public ingress.** The Azure NSG is
   `DenyAllInBound`, the NIC has no public IP, and Tailscale SSH is the only
   way in. Do not open the NSG as a debugging shortcut.

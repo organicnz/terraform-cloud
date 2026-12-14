@@ -28,7 +28,8 @@ resource "contabo_instance" "main" {
 
   # User data for initial setup
   user_data = base64encode(templatefile("${path.module}/scripts/user-data.sh", {
-    admin_user = var.admin_user
+    admin_user     = var.admin_user
+    ssh_public_key = var.ssh_public_key
   }))
 
   # Lifecycle management

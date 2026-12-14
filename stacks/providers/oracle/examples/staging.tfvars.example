@@ -1,8 +1,8 @@
 # Staging Environment Configuration Example (OCI)
 
-tenancy_ocid     = "ocid1.tenancy.oc1..aaaaaaaaxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-user_ocid        = "ocid1.user.oc1..aaaaaaaaxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-fingerprint      = "xx:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx"
+tenancy_ocid     = "REPLACE_WITH_TENANCY_OCID"
+user_ocid        = "REPLACE_WITH_USER_OCID"
+fingerprint      = "REPLACE_WITH_API_KEY_FINGERPRINT"
 private_key_path = "~/.oci/oci_api_key.pem"
 
 # Region

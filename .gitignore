@@ -2,14 +2,8 @@
 *.tfstate
 *.tfstate.*
 *.tfstate.backup
-terraform.tfvars
-!.terraform.lock.hcl.example
-terraform.tfvars.example
 *.tfvars
 !*.tfvars.example
-!environments/**/*.tfvars
-!examples/**/*.tfvars.example
-.tfvars
 .env
 .env.*
 !.env.example

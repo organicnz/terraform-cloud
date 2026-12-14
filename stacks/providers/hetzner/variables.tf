@@ -35,9 +35,8 @@ variable "ssh_key_name" {
 }
 
 variable "existing_key_fingerprint" {
-  description = "Fingerprint of the existing SSH key in Hetzner Cloud"
+  description = "MD5 fingerprint of the existing SSH key in Hetzner Cloud (required; set in a gitignored terraform.tfvars)"
   type        = string
-  default     = "42:13:54:29:f8:3e:f5:09:23:b5:a8:1c:2c:1a:3b:17" # This is a placeholder, update with your key's fingerprint
 }
 
 variable "environment" {

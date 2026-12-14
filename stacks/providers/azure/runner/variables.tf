@@ -1,7 +1,6 @@
 variable "subscription_id" {
   type        = string
-  description = "Azure subscription ID to deploy into. Defaults to the free Azure for Students subscription."
-  default     = "97e7954d-922c-49e9-b244-68753e6b316c"
+  description = "Azure subscription ID to deploy into. Required. Set via TF_VAR_subscription_id or a gitignored terraform.tfvars."
 }
 
 variable "github_token" {

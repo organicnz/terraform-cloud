@@ -19,7 +19,7 @@
 # has a partial overage, or a second VM is ever added, it starts billing
 # against the $100 student credit.
 
-subscription_id = "97e7954d-922c-49e9-b244-68753e6b316c"
+subscription_id = "REPLACE_WITH_SUBSCRIPTION_ID"
 
 github_repo = ""
 github_org  = ""

@@ -2,7 +2,7 @@
 timeweb_token = "your-timeweb-api-token-here"
 
 # SSH Keys
-pub_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... user@example.com"
+pub_key = "ssh-ed25519 REPLACE_WITH_YOUR_SSH_PUBLIC_KEY"
 pvt_key = "~/.ssh/timeweb_id_ed25519"
 ssh_fingerprint = "SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 

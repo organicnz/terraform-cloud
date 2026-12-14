@@ -208,4 +208,10 @@ variable "tags" {
   description = "Additional tags for resources"
   type        = map(string)
   default     = {}
-} 
+}
+
+variable "ssh_public_key" {
+  description = "SSH public key installed for admin_user by user-data.sh (e.g. ssh-ed25519 AAAA...). Set in a gitignored terraform.tfvars; leave empty to skip installing a key."
+  type        = string
+  default     = ""
+}

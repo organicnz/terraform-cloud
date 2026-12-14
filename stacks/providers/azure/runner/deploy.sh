@@ -16,8 +16,13 @@ cd "$(dirname "$0")"
 APPLY=false
 [[ " ${*:-} " == *" --apply "* ]] && APPLY=true
 
-SUBSCRIPTION_ID="97e7954d-922c-49e9-b244-68753e6b316c"
+SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-}"
 REPO="${GITHUB_REPO:-organicnz/terraform-cloud}"
+
+if $APPLY && [[ -z "$SUBSCRIPTION_ID" ]]; then
+  echo "ERROR: AZURE_SUBSCRIPTION_ID is not set. Export the target subscription ID first." >&2
+  exit 1
+fi
 
 if ! command -v gh >/dev/null 2>&1; then
   echo "ERROR: gh CLI not found. Install it with: brew install gh" >&2

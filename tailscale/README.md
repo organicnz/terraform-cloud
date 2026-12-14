@@ -1,4 +1,4 @@
-# Tailscale access control — tailnet `tailnet-7aa4`
+# Tailscale access control — tailnet `example-tailnet`
 
 Runbook for the personal Tailscale tailnet that carries this repo's CI runner and
 the production software apps (`frontend`, `backend`).
@@ -15,14 +15,17 @@ cross-tenant risk.
 
 | Node | Tailscale IP | OS | Role |
 |---|---|---|---|
-| `organic` | `100.72.151.90` | macOS | admin workstation |
-| `iphone-15-pro-max` | `100.87.144.103` | iOS | personal device |
-| `frontend` | `100.99.241.23` | linux | app frontend |
-| `backend` | `100.92.38.119` | linux | app backend |
-| `github-runnervmtr4k5` | `100.93.53.72` | linux | CI runner |
-| `ghrunner-vm` | `100.111.249.64` | linux | Azure runner (this repo) |
+| `workstation` | `100.64.0.1` | macOS | admin workstation |
+| `phone` | `100.64.0.2` | iOS | personal device |
+| `frontend` | `100.64.0.3` | linux | app frontend |
+| `backend` | `100.64.0.4` | linux | app backend |
+| `ci-runner` | `100.64.0.5` | linux | CI runner |
+| `azure-runner` | `100.64.0.6` | linux | Azure runner (this repo) |
 
-Nodes are addressed by **Tailscale IP, not tags**, because only `ghrunner-vm`
+Node names and Tailscale IPs above are placeholders (`100.64.0.1`–`.6`) —
+substitute your own tailnet's values locally; never commit real ones.
+
+Nodes are addressed by **Tailscale IP, not tags**, because only `azure-runner`
 can be tagged from here. See "Tagging" below.
 
 ## Applied 2026-09-29
@@ -68,8 +71,8 @@ production API path; a policy omitting it breaks the software. The draft:
 
 ```jsonc
 "grants": [
-  { "src": ["100.99.241.23"], "dst": ["100.92.38.119"], "ip": ["tcp:*"] },
-  { "src": ["100.72.151.90"], "dst": ["100.111.249.64"], "ip": ["tcp:22"] }
+  { "src": ["100.64.0.3"], "dst": ["100.64.0.4"], "ip": ["tcp:*"] },
+  { "src": ["100.64.0.1"], "dst": ["100.64.0.6"], "ip": ["tcp:22"] }
 ]
 ```
 
@@ -93,7 +96,7 @@ are not recorded in this repo, and guessing them has an outage as the failure
 mode. To narrow it, find the real ports from the app side and substitute:
 
 ```jsonc
-{ "src": ["100.99.241.23"], "dst": ["100.92.38.119"], "ip": ["tcp:443", "tcp:5432"] }
+{ "src": ["100.64.0.3"], "dst": ["100.64.0.4"], "ip": ["tcp:443", "tcp:5432"] }
 ```
 
 ### Tagging

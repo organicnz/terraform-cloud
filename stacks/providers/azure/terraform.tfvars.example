@@ -2,14 +2,14 @@
 # Copy to terraform.tfvars and modify as needed
 
 # Basic VM Configuration
-# Pinned to the free Azure for Students subscription so applies never land on a
-# pay-as-you-go subscription. Override here if you ever need a different one.
-subscription_id = "97e7954d-922c-49e9-b244-68753e6b316c"
+# Set this explicitly to the subscription your free/student credits live on, so
+# applies never land on a pay-as-you-go subscription by accident.
+subscription_id = "REPLACE_WITH_SUBSCRIPTION_ID"
 
 environment      = "development"
 project_name     = "azure-terraform-demo"
 instance_name    = "demo-vm"
-key_data         = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQD..."
+key_data         = "ssh-rsa REPLACE_WITH_YOUR_SSH_PUBLIC_KEY"
 location         = "eastus"
 admin_username   = "azureadmin"
 disk_size_gb     = 30
